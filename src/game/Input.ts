@@ -6,7 +6,7 @@
  */
 
 export type MoveAction = 'left' | 'right' | 'up' | 'down';
-export type Command = 'confirm' | 'pause' | 'restart';
+export type Command = 'confirm' | 'pause' | 'restart' | 'back';
 
 const MOVE_ACTIONS: readonly MoveAction[] = ['left', 'right', 'up', 'down'];
 
@@ -46,6 +46,10 @@ export class Input {
       }
       if (e.code === 'KeyR') {
         if (!e.repeat) this.commandHandler?.('restart');
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (!e.repeat) this.commandHandler?.('back');
       }
     };
 

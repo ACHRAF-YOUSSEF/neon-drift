@@ -1,4 +1,5 @@
-import type { GameOverStats, GameState, HudData } from './types';
+import type { AudioPrefs } from './Save';
+import type { GameOverStats, HudData, OverlayName } from './types';
 
 function must<T extends Element>(selector: string): T {
   const el = document.querySelector(selector);
@@ -6,10 +7,22 @@ function must<T extends Element>(selector: string): T {
   return el as T;
 }
 
+export interface AudioPrefsChange {
+  master?: number;
+  sfx?: boolean;
+  engine?: boolean;
+  muted?: boolean;
+}
+
 interface UiCallbacks {
   onStart: () => void;
   onRestart: () => void;
   onResume: () => void;
+  onOpenGarage: () => void;
+  onOpenAudio: () => void;
+  onCloseOverlay: () => void;
+  onToMenu: () => void;
+  onAudioPrefsChange: (change: AudioPrefsChange) => void;
 }
 
 /** Owns every DOM element outside the canvas: HUD, overlays, buttons. */
@@ -24,6 +37,8 @@ export class Ui {
   private readonly menu = must<HTMLElement>('#menu');
   private readonly menuBest = must<HTMLElement>('#menu-best');
   private readonly menuCredits = must<HTMLElement>('#menu-credits');
+  private readonly garage = must<HTMLElement>('#garage');
+  private readonly audio = must<HTMLElement>('#audio');
   private readonly paused = must<HTMLElement>('#paused');
   private readonly gameover = must<HTMLElement>('#gameover');
 
@@ -35,22 +50,57 @@ export class Ui {
   private readonly goCredits = must<HTMLElement>('#go-credits');
   private readonly goBalance = must<HTMLElement>('#go-balance');
 
+  private readonly volMaster = must<HTMLInputElement>('#vol-master');
+  private readonly tgSfx = must<HTMLButtonElement>('#tg-sfx');
+  private readonly tgEngine = must<HTMLButtonElement>('#tg-engine');
+  private readonly tgMute = must<HTMLButtonElement>('#tg-mute');
+
   constructor(callbacks: UiCallbacks) {
     must<HTMLButtonElement>('#btn-start').addEventListener('click', callbacks.onStart);
     must<HTMLButtonElement>('#btn-restart').addEventListener('click', callbacks.onRestart);
     must<HTMLButtonElement>('#btn-resume').addEventListener('click', callbacks.onResume);
+    must<HTMLButtonElement>('#btn-restart-pause').addEventListener('click', callbacks.onRestart);
+    must<HTMLButtonElement>('#btn-menu-pause').addEventListener('click', callbacks.onToMenu);
+    must<HTMLButtonElement>('#btn-menu-over').addEventListener('click', callbacks.onToMenu);
+    for (const sel of ['#btn-garage', '#btn-garage-over']) {
+      must<HTMLButtonElement>(sel).addEventListener('click', callbacks.onOpenGarage);
+    }
+    for (const sel of ['#btn-audio', '#btn-audio-pause']) {
+      must<HTMLButtonElement>(sel).addEventListener('click', callbacks.onOpenAudio);
+    }
+    must<HTMLButtonElement>('#audio-back').addEventListener('click', callbacks.onCloseOverlay);
+
+    this.volMaster.addEventListener('input', () => {
+      callbacks.onAudioPrefsChange({ master: Number(this.volMaster.value) / 100 });
+    });
+    const wireToggle = (btn: HTMLButtonElement, key: 'sfx' | 'engine' | 'muted'): void => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('aria-checked') !== 'true';
+        callbacks.onAudioPrefsChange({ [key]: next });
+      });
+    };
+    wireToggle(this.tgSfx, 'sfx');
+    wireToggle(this.tgEngine, 'engine');
+    wireToggle(this.tgMute, 'muted');
   }
 
-  setState(state: GameState): void {
-    this.menu.classList.toggle('visible', state === 'menu');
-    this.paused.classList.toggle('visible', state === 'paused');
-    this.gameover.classList.toggle('visible', state === 'gameover');
-    this.hud.classList.toggle('visible', state !== 'menu');
+  /** Single source of truth for which overlay is visible. */
+  setOverlay(name: OverlayName): void {
+    this.menu.classList.toggle('visible', name === 'menu');
+    this.garage.classList.toggle('visible', name === 'garage');
+    this.audio.classList.toggle('visible', name === 'audio');
+    this.paused.classList.toggle('visible', name === 'paused');
+    this.gameover.classList.toggle('visible', name === 'gameover');
 
-    this.menu.setAttribute('aria-hidden', String(state !== 'menu'));
-    this.paused.setAttribute('aria-hidden', String(state !== 'paused'));
-    this.gameover.setAttribute('aria-hidden', String(state !== 'gameover'));
-    this.hud.setAttribute('aria-hidden', String(state === 'menu'));
+    const hudVisible = name === 'none' || name === 'paused' || name === 'gameover';
+    this.hud.classList.toggle('visible', hudVisible);
+
+    this.menu.setAttribute('aria-hidden', String(name !== 'menu'));
+    this.garage.setAttribute('aria-hidden', String(name !== 'garage'));
+    this.audio.setAttribute('aria-hidden', String(name !== 'audio'));
+    this.paused.setAttribute('aria-hidden', String(name !== 'paused'));
+    this.gameover.setAttribute('aria-hidden', String(name !== 'gameover'));
+    this.hud.setAttribute('aria-hidden', String(!hudVisible));
   }
 
   updateHud(data: HudData): void {
@@ -81,5 +131,17 @@ export class Ui {
     this.goOrbs.textContent = String(stats.orbs);
     this.goCredits.textContent = `+${stats.creditsEarned.toLocaleString('en-US')}`;
     this.goBalance.textContent = stats.creditsBalance.toLocaleString('en-US');
+  }
+
+  /** Reflect saved audio preferences in the settings panel. */
+  setAudioPrefs(prefs: AudioPrefs): void {
+    this.volMaster.value = String(Math.round(prefs.master * 100));
+    const setToggle = (btn: HTMLButtonElement, on: boolean): void => {
+      btn.setAttribute('aria-checked', String(on));
+      btn.textContent = on ? 'On' : 'Off';
+    };
+    setToggle(this.tgSfx, prefs.sfx);
+    setToggle(this.tgEngine, prefs.engine);
+    setToggle(this.tgMute, prefs.muted);
   }
 }

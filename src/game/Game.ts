@@ -2,6 +2,7 @@ import { Collectible } from './Collectible';
 import { circleRectOverlap, rectsOverlap } from './Collision';
 import {
   BASE_SPEED,
+  clamp,
   LANE_COUNT,
   LOGICAL_HEIGHT,
   MAX_SPEED,
@@ -22,15 +23,16 @@ import {
   rand,
   randInt,
 } from './config';
+import { Garage } from './Garage';
 import { Input, type Command } from './Input';
 import { runRewards } from './Economy';
 import { Obstacle } from './Obstacle';
 import { Player } from './Player';
 import { Renderer } from './Renderer';
 import { loadSave, saveGame, type SaveData } from './Save';
-import { Ui } from './Ui';
-import type { GameState } from './types';
-import { pickTraffic } from './Vehicles';
+import { Ui, type AudioPrefsChange } from './Ui';
+import type { GameState, OverlayName } from './types';
+import { getVehicle, pickTraffic } from './Vehicles';
 
 /**
  * Orchestrates the game: state machine, simulation, spawning and the
@@ -65,11 +67,22 @@ export class Game {
   private lastTs = -1;
   private destroyed = false;
 
+  private readonly garage: Garage;
+  /** Which overlay is visible; drives both the UI and keyboard behaviour. */
+  private overlay: OverlayName = 'menu';
+  /** Where garage/audio screens return to when closed. */
+  private overlayReturn: OverlayName = 'menu';
+
   constructor(canvas: HTMLCanvasElement) {
     this.ui = new Ui({
       onStart: () => this.start(),
       onRestart: () => this.start(),
       onResume: () => this.resume(),
+      onOpenGarage: () => this.openGarage(),
+      onOpenAudio: () => this.openAudio(),
+      onCloseOverlay: () => this.closeOverlay(),
+      onToMenu: () => this.toMenu(),
+      onAudioPrefsChange: (change) => this.applyAudioPrefs(change),
     });
     this.renderer = new Renderer(canvas);
     this.input = new Input(document.getElementById('touch-controls'));
@@ -78,9 +91,22 @@ export class Game {
     this.save = loadSave();
     this.best = this.save.best;
     this.player.configure(this.save.selected);
+
+    this.garage = new Garage({
+      purchase: (id) => this.purchaseVehicle(id),
+      select: (id) => this.selectVehicle(id),
+      isOwned: (id) => this.save.owned.includes(id),
+      getBalance: () => this.save.credits,
+      getSelectedId: () => this.save.selected,
+      sound: (name) => this.sound(name),
+      onSelectionChanged: () => {},
+      onBack: () => this.closeOverlay(),
+    });
+
     this.ui.setBest(this.best);
     this.ui.setCredits(this.save.credits);
-    this.ui.setState('menu');
+    this.ui.setAudioPrefs(this.save.audio);
+    this.setOverlay('menu');
 
     this.rafId = requestAnimationFrame(this.loop);
   }
@@ -141,6 +167,7 @@ export class Game {
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.rafId);
+    this.garage.close();
     this.input.destroy();
   }
 
@@ -148,10 +175,87 @@ export class Game {
 
   private setState(state: GameState): void {
     this.state = state;
-    this.ui.setState(state);
+    this.setOverlay(state === 'playing' ? 'none' : state);
   }
 
+  /** Single place that decides which overlay is on screen. */
+  private setOverlay(name: OverlayName): void {
+    this.overlay = name;
+    this.ui.setOverlay(name);
+  }
+
+  private openGarage(): void {
+    if (this.overlay === 'garage') return;
+    if (this.overlay === 'menu' || this.overlay === 'gameover') {
+      this.overlayReturn = this.overlay;
+    }
+    this.setOverlay('garage');
+    this.garage.open();
+  }
+
+  private openAudio(): void {
+    if (this.overlay === 'audio') return;
+    this.overlayReturn = this.overlay;
+    this.setOverlay('audio');
+  }
+
+  private closeOverlay(): void {
+    if (this.overlay !== 'garage' && this.overlay !== 'audio') return;
+    this.garage.close();
+    this.setOverlay(this.overlayReturn);
+  }
+
+  /** Leave a run entirely and show the main menu. */
+  private toMenu(): void {
+    this.obstacles.length = 0;
+    this.collectibles.length = 0;
+    this.renderer.clearParticles();
+    this.playerAlive = true;
+    this.garage.close();
+    this.setState('menu');
+  }
+
+  /** Buys a locked vehicle with credits; false when not allowed. */
+  private purchaseVehicle(id: string): boolean {
+    const v = getVehicle(id);
+    if (this.save.owned.includes(v.id)) return false;
+    if (this.save.credits < v.price) return false;
+    this.save.credits -= v.price;
+    this.save.owned.push(v.id);
+    this.save.selected = v.id; // purchased cars are ready to drive at once
+    saveGame(this.save);
+    this.player.configure(v.id);
+    this.ui.setCredits(this.save.credits);
+    return true;
+  }
+
+  private selectVehicle(id: string): void {
+    if (!this.save.owned.includes(id)) return;
+    this.save.selected = id;
+    saveGame(this.save);
+    this.player.configure(id);
+  }
+
+  private applyAudioPrefs(change: AudioPrefsChange): void {
+    const audio = this.save.audio;
+    if (change.master !== undefined) audio.master = clamp(change.master, 0, 1);
+    if (change.sfx !== undefined) audio.sfx = change.sfx;
+    if (change.engine !== undefined) audio.engine = change.engine;
+    if (change.muted !== undefined) audio.muted = change.muted;
+    saveGame(this.save);
+    // The audio system subscribes to these changes once it exists.
+  }
+
+  /** One-shot SFX hook; wired to the procedural audio system next. */
+  private sound(_name: string): void {}
+
   private handleCommand(cmd: Command): void {
+    // While the garage or audio panel is open, keyboard input must not leak
+    // into the game underneath — Escape (back) is the only way out.
+    if (this.overlay === 'garage' || this.overlay === 'audio') {
+      if (cmd === 'back') this.closeOverlay();
+      return;
+    }
     switch (cmd) {
       case 'confirm':
         if (this.state === 'menu' || this.state === 'gameover') this.start();
@@ -164,6 +268,9 @@ export class Game {
         break;
       case 'restart':
         if (this.state !== 'menu') this.start();
+        break;
+      case 'back':
+        if (this.state === 'paused') this.resume();
         break;
     }
   }

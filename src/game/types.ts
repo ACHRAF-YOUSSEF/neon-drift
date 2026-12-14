@@ -1,5 +1,8 @@
 export type GameState = 'menu' | 'playing' | 'paused' | 'gameover';
 
+/** Which overlay (if any) is on screen. 'none' = plain gameplay. */
+export type OverlayName = 'none' | 'menu' | 'garage' | 'audio' | 'paused' | 'gameover';
+
 export interface Rect {
   x: number;
   y: number;

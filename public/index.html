@@ -25,6 +25,10 @@
       <h1 class="title">Neon<span>Drift</span></h1>
       <p class="tagline">Outrun the grid. Chase the horizon.</p>
       <button id="btn-start" class="btn" type="button">Start Engine</button>
+      <div class="menu-row">
+        <button id="btn-garage" class="btn ghost" type="button">Garage</button>
+        <button id="btn-audio" class="btn ghost" type="button">Audio</button>
+      </div>
       <p class="hint">or press <kbd>Space</kbd></p>
       <div class="controls-help">
         <div><span><kbd>&larr;</kbd><kbd>&rarr;</kbd> / <kbd>A</kbd><kbd>D</kbd></span> steer</div>
@@ -40,6 +44,11 @@
       <h2 class="overlay-title">Paused</h2>
       <p class="tagline">The grid waits for no one.</p>
       <button id="btn-resume" class="btn" type="button">Resume</button>
+      <div class="menu-row">
+        <button id="btn-restart-pause" class="btn ghost" type="button">Restart</button>
+        <button id="btn-audio-pause" class="btn ghost" type="button">Audio</button>
+        <button id="btn-menu-pause" class="btn ghost" type="button">Main Menu</button>
+      </div>
       <p class="hint">press <kbd>Space</kbd> to resume</p>
     </section>
 
@@ -57,7 +66,65 @@
         <div><dt>Credit balance</dt><dd id="go-balance">0</dd></div>
       </dl>
       <button id="btn-restart" class="btn alt" type="button">Race Again</button>
+      <div class="menu-row">
+        <button id="btn-garage-over" class="btn ghost" type="button">Garage</button>
+        <button id="btn-menu-over" class="btn ghost" type="button">Main Menu</button>
+      </div>
       <p class="hint">press <kbd>Space</kbd> or <kbd>R</kbd> to retry</p>
+    </section>
+
+    <section id="garage" class="overlay garage" aria-label="Garage" aria-hidden="true">
+      <h2 class="overlay-title">Garage</h2>
+      <div class="garage-body">
+        <div class="garage-stage">
+          <canvas id="garage-canvas" width="260" height="330" aria-label="Vehicle preview"></canvas>
+          <div class="garage-nav">
+            <button id="garage-prev" class="nav-btn" type="button" aria-label="Previous vehicle">&#8249;</button>
+            <button id="garage-next" class="nav-btn" type="button" aria-label="Next vehicle">&#8250;</button>
+          </div>
+        </div>
+        <div class="garage-info">
+          <h3 id="garage-name" class="garage-name">Street Runner</h3>
+          <p id="garage-tier" class="garage-tier">Starter</p>
+          <p id="garage-desc" class="garage-desc"></p>
+          <ul class="garage-stats">
+            <li><span>Acceleration</span><div class="bar"><i id="bar-acc"></i></div></li>
+            <li><span>Top speed</span><div class="bar"><i id="bar-top"></i></div></li>
+            <li><span>Handling</span><div class="bar"><i id="bar-handle"></i></div></li>
+            <li><span>Braking</span><div class="bar"><i id="bar-brake"></i></div></li>
+          </ul>
+          <p id="garage-status" class="garage-status"></p>
+          <p id="garage-balance" class="garage-balance"></p>
+          <div class="garage-actions">
+            <button id="garage-action" class="btn" type="button">Select</button>
+            <button id="garage-back" class="btn ghost" type="button">Back</button>
+          </div>
+          <p id="garage-feedback" class="garage-feedback" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="audio" class="overlay" aria-label="Audio settings" aria-hidden="true">
+      <h2 class="overlay-title">Audio</h2>
+      <div class="audio-panel">
+        <label class="audio-row" for="vol-master">
+          <span>Master volume</span>
+          <input id="vol-master" type="range" min="0" max="100" step="1" value="70" />
+        </label>
+        <div class="audio-row toggle-row">
+          <span>Sound effects</span>
+          <button id="tg-sfx" class="toggle" type="button" role="switch" aria-checked="true">On</button>
+        </div>
+        <div class="audio-row toggle-row">
+          <span>Engine sound</span>
+          <button id="tg-engine" class="toggle" type="button" aria-checked="true">On</button>
+        </div>
+        <div class="audio-row toggle-row">
+          <span>Mute all</span>
+          <button id="tg-mute" class="toggle" type="button" aria-checked="false">Off</button>
+        </div>
+      </div>
+      <button id="audio-back" class="btn" type="button">Back</button>
     </section>
 
     <div id="touch-controls" aria-hidden="true">
