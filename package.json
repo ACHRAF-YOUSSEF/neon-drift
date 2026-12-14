@@ -10,7 +10,9 @@
     "test:core": "bun tests/verify-core.ts",
     "test:garage": "bun tests/verify-garage.ts",
     "test:audio": "bun tests/verify-audio.ts",
-    "test:shots": "bun tests/capture-screenshots.ts"
+    "test:responsive": "bun tests/verify-responsive.ts",
+    "test:shots": "bun tests/capture-screenshots.ts",
+    "test:shots:responsive": "bun tests/capture-responsive.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

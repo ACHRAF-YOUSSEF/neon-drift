@@ -47,6 +47,8 @@ export class Ui {
   private readonly paused = must<HTMLElement>('#paused');
   private readonly gameover = must<HTMLElement>('#gameover');
 
+  private readonly touchControls = must<HTMLElement>('#touch-controls');
+
   private readonly goScore = must<HTMLElement>('#go-score');
   private readonly goDistance = must<HTMLElement>('#go-distance');
   private readonly goBest = must<HTMLElement>('#go-best');
@@ -100,6 +102,14 @@ export class Ui {
 
     const hudVisible = name === 'none' || name === 'paused' || name === 'gameover';
     this.hud.classList.toggle('visible', hudVisible);
+
+    // Touch controls exist only for active play: hidden (and non-interactive,
+    // via display:none) on every overlay screen so they can never overlap
+    // menus or intercept touches there. Restored automatically when a race
+    // starts or resumes because setOverlay('none') runs for both.
+    const playing = name === 'none';
+    this.touchControls.classList.toggle('touch-active', playing);
+    this.touchControls.setAttribute('aria-hidden', String(!playing));
 
     this.menu.setAttribute('aria-hidden', String(name !== 'menu'));
     this.garage.setAttribute('aria-hidden', String(name !== 'garage'));

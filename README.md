@@ -36,9 +36,13 @@ no frontend framework, no runtime dependencies.
   pool, delta-time simulation clamped to avoid tab-switch fast-forwards, auto-pause
   when the tab is hidden.
 - **Desktop & mobile controls** — keyboard plus on-screen touch buttons on
-  coarse-pointer devices.
+  coarse-pointer devices; the touch pad is state-driven and only appears while
+  a race is running, never over menus or the garage.
 - **Responsive** — a fixed 480×800 logical playfield is scaled to any viewport
-  (DPR-aware), so gameplay is identical on every screen size.
+  (DPR-aware), so gameplay is identical on every screen size. Overlays query
+  the letterboxed stage width (CSS container queries), so the garage stacks to
+  a single scrollable column on narrow screens and keeps its two-column layout
+  when there is room.
 
 ## Technology stack
 
@@ -96,7 +100,9 @@ chromium --headless=new --no-sandbox --disable-gpu \
 bun run test:core     # 32 gameplay/regression checks
 bun run test:garage   # 27 garage/economy/persistence checks
 bun run test:audio    # 18 procedural-audio checks
+bun run test:responsive  # 85 responsive-layout / touch-control checks
 bun run test:shots    # writes the deliverable screenshots
+bun run test:shots:responsive  # responsive before/after screenshots
 ```
 
 Environment overrides: `CDP_PORT` (default 9222), `GAME_URL` (default

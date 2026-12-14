@@ -10,10 +10,10 @@
 
 * { box-sizing: border-box; }
 
-html, body { height: 100%; }
-
 body {
   margin: 0;
+  height: 100vh; /* fallback for browsers without dynamic viewport units */
+  height: 100dvh;
   background:
     radial-gradient(1100px 700px at 50% -10%, #1c0b36 0%, #0a0618 48%, var(--bg) 100%);
   color: var(--text);
@@ -34,6 +34,11 @@ body {
   touch-action: none;
   border-radius: 10px;
   overflow: hidden;
+  /* The stage is the real available width for overlays (the viewport can be
+     much wider while the letterboxed playfield stays narrow), so overlays
+     query this container instead of the viewport. */
+  container-type: inline-size;
+  container-name: stage;
   box-shadow:
     0 0 0 1px rgba(0, 229, 255, 0.18),
     0 0 46px rgba(0, 229, 255, 0.14),
@@ -217,7 +222,28 @@ kbd {
 
 /* ---------- Garage ---------- */
 
-.overlay.garage { gap: 10px; }
+.overlay.garage {
+  gap: 10px;
+  /* Content can be taller than the letterboxed stage (small phones, short
+     desktop windows): allow vertical scrolling instead of clipping, and use
+     auto margins so it still centers when it fits. Safe-area insets keep
+     the heading and action buttons clear of notches / home indicators. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  justify-content: flex-start;
+  padding-top: max(24px, env(safe-area-inset-top));
+  padding-right: max(24px, env(safe-area-inset-right));
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+  padding-left: max(24px, env(safe-area-inset-left));
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 229, 255, 0.4) transparent;
+}
+.overlay.garage > :first-child { margin-top: auto; }
+.overlay.garage > :last-child { margin-bottom: auto; }
+/* Never squash the heading or the body into the stage height: when content
+   is taller than the stage the overlay must grow and scroll instead, or
+   flex-shrink would push children out of their own boxes. */
+.overlay.garage > * { flex-shrink: 0; }
 
 .garage-body {
   display: flex;
@@ -226,6 +252,7 @@ kbd {
   justify-content: center;
   width: 100%;
   max-width: 640px;
+  min-width: 0;
 }
 
 .garage-stage {
@@ -235,6 +262,8 @@ kbd {
   align-items: center;
   gap: 8px;
   padding: 10px;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid rgba(0, 229, 255, 0.3);
   border-radius: 14px;
   background: rgba(6, 4, 18, 0.7);
@@ -262,6 +291,7 @@ kbd {
 .garage-info {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -328,7 +358,13 @@ kbd {
 
 .garage-balance { margin: 0; font-size: 12px; color: var(--text-dim); letter-spacing: 0.06em; }
 
-.garage-actions { display: flex; gap: 10px; margin-top: 2px; }
+.garage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+.garage-actions .btn { max-width: 100%; }
 
 .garage-feedback {
   margin: 0;
@@ -488,8 +524,12 @@ kbd {
 
 .touch-btn:active { background: rgba(0, 229, 255, 0.28); }
 
+/* Shown only while a race is actually running (Game/Ui toggle .touch-active
+   in setOverlay), on devices whose primary pointer is touch. Hidden on every
+   menu / garage / audio / paused / game-over screen so the buttons can never
+   overlap or intercept touches there. */
 @media (pointer: coarse) {
-  #touch-controls { display: flex; }
+  #touch-controls.touch-active { display: flex; }
 }
 
 /* ---------- Small screens ---------- */
@@ -501,7 +541,15 @@ kbd {
   .hud-label { font-size: 8px; }
   .stats dd { font-size: 19px; }
   .btn { padding: 12px 28px; font-size: 14px; }
+}
+
+/* The garage reacts to the stage width, not the viewport: the letterboxed
+   playfield is the space actually available to overlays (a 1366x768 desktop
+   viewport letterboxes to a ~451px stage, which cannot fit two columns).
+   Below that width the garage stacks into a single scrollable column. */
+@container stage (max-width: 620px) {
   .garage-body { flex-direction: column; align-items: center; }
+  .garage-info { width: 100%; max-width: 360px; }
   #garage-canvas { width: 170px; height: 210px; }
   .garage-name { font-size: 21px; }
 }
