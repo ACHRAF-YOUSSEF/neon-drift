@@ -14,6 +14,11 @@ export interface AudioPrefsChange {
   muted?: boolean;
 }
 
+function setToggle(btn: HTMLButtonElement, on: boolean): void {
+  btn.setAttribute('aria-checked', String(on));
+  btn.textContent = on ? 'On' : 'Off';
+}
+
 interface UiCallbacks {
   onStart: () => void;
   onRestart: () => void;
@@ -76,6 +81,7 @@ export class Ui {
     const wireToggle = (btn: HTMLButtonElement, key: 'sfx' | 'engine' | 'muted'): void => {
       btn.addEventListener('click', () => {
         const next = btn.getAttribute('aria-checked') !== 'true';
+        setToggle(btn, next);
         callbacks.onAudioPrefsChange({ [key]: next });
       });
     };
@@ -136,10 +142,6 @@ export class Ui {
   /** Reflect saved audio preferences in the settings panel. */
   setAudioPrefs(prefs: AudioPrefs): void {
     this.volMaster.value = String(Math.round(prefs.master * 100));
-    const setToggle = (btn: HTMLButtonElement, on: boolean): void => {
-      btn.setAttribute('aria-checked', String(on));
-      btn.textContent = on ? 'On' : 'Off';
-    };
     setToggle(this.tgSfx, prefs.sfx);
     setToggle(this.tgEngine, prefs.engine);
     setToggle(this.tgMute, prefs.muted);

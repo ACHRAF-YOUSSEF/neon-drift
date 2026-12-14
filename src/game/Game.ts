@@ -1,5 +1,6 @@
 import { Collectible } from './Collectible';
 import { circleRectOverlap, rectsOverlap } from './Collision';
+import { AudioSystem } from './Audio';
 import {
   BASE_SPEED,
   clamp,
@@ -44,6 +45,7 @@ export class Game {
   private readonly ui: Ui;
   private readonly renderer: Renderer;
   private readonly input: Input;
+  private readonly audio = new AudioSystem();
   private readonly player = new Player();
 
   private readonly obstacles: Obstacle[] = [];
@@ -60,6 +62,10 @@ export class Game {
   private obstacleTimer = 0;
   private orbTimer = 0;
   private playerAlive = true;
+  private prevBoost = false;
+
+  private readonly unlockPointer = (): void => this.audio.unlock();
+  private readonly unlockKey = (): void => this.audio.unlock();
 
   private save: SaveData;
   private best = 0;
@@ -78,10 +84,22 @@ export class Game {
       onStart: () => this.start(),
       onRestart: () => this.start(),
       onResume: () => this.resume(),
-      onOpenGarage: () => this.openGarage(),
-      onOpenAudio: () => this.openAudio(),
-      onCloseOverlay: () => this.closeOverlay(),
-      onToMenu: () => this.toMenu(),
+      onOpenGarage: () => {
+        this.audio.play('click');
+        this.openGarage();
+      },
+      onOpenAudio: () => {
+        this.audio.play('click');
+        this.openAudio();
+      },
+      onCloseOverlay: () => {
+        this.audio.play('click');
+        this.closeOverlay();
+      },
+      onToMenu: () => {
+        this.audio.play('click');
+        this.toMenu();
+      },
       onAudioPrefsChange: (change) => this.applyAudioPrefs(change),
     });
     this.renderer = new Renderer(canvas);
@@ -91,6 +109,10 @@ export class Game {
     this.save = loadSave();
     this.best = this.save.best;
     this.player.configure(this.save.selected);
+    this.audio.setPrefs(this.save.audio);
+    // Browsers only allow an AudioContext after a user gesture.
+    window.addEventListener('pointerdown', this.unlockPointer);
+    window.addEventListener('keydown', this.unlockKey);
 
     this.garage = new Garage({
       purchase: (id) => this.purchaseVehicle(id),
@@ -98,7 +120,7 @@ export class Game {
       isOwned: (id) => this.save.owned.includes(id),
       getBalance: () => this.save.credits,
       getSelectedId: () => this.save.selected,
-      sound: (name) => this.sound(name),
+      sound: (name) => this.audio.play(name),
       onSelectionChanged: () => {},
       onBack: () => this.closeOverlay(),
     });
@@ -149,14 +171,21 @@ export class Game {
     this.orbTimer = 2.0;
     this.renderer.clearParticles();
     this.setState('playing');
+    this.audio.play('startup');
   }
 
   pause(): void {
-    if (this.state === 'playing') this.setState('paused');
+    if (this.state === 'playing') {
+      this.setState('paused');
+      this.audio.play('pause');
+    }
   }
 
   resume(): void {
-    if (this.state === 'paused') this.setState('playing');
+    if (this.state === 'paused') {
+      this.setState('playing');
+      this.audio.play('click');
+    }
   }
 
   /** Called when the tab is hidden; avoids a huge delta on return. */
@@ -167,6 +196,9 @@ export class Game {
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.rafId);
+    window.removeEventListener('pointerdown', this.unlockPointer);
+    window.removeEventListener('keydown', this.unlockKey);
+    this.audio.destroy();
     this.garage.close();
     this.input.destroy();
   }
@@ -175,6 +207,7 @@ export class Game {
 
   private setState(state: GameState): void {
     this.state = state;
+    if (state !== 'playing') this.audio.stopEngine();
     this.setOverlay(state === 'playing' ? 'none' : state);
   }
 
@@ -243,11 +276,8 @@ export class Game {
     if (change.engine !== undefined) audio.engine = change.engine;
     if (change.muted !== undefined) audio.muted = change.muted;
     saveGame(this.save);
-    // The audio system subscribes to these changes once it exists.
+    this.audio.setPrefs(this.save.audio);
   }
-
-  /** One-shot SFX hook; wired to the procedural audio system next. */
-  private sound(_name: string): void {}
 
   private handleCommand(cmd: Command): void {
     // While the garage or audio panel is open, keyboard input must not leak
@@ -314,6 +344,10 @@ export class Game {
     if (this.input.isDown('up')) target = base * this.player.boostMultiplier;
     else if (this.input.isDown('down')) target = base * this.player.brakeMultiplier;
     this.worldSpeed += (target - this.worldSpeed) * Math.min(1, dt * SPEED_SMOOTHING);
+    this.audio.updateEngine(this.worldSpeed / MAX_SPEED);
+    const boosting = this.input.isDown('up');
+    if (boosting && !this.prevBoost) this.audio.play('boost');
+    this.prevBoost = boosting;
 
     this.player.update(dt, this.input.isDown('left'), this.input.isDown('right'));
     this.scroll += this.worldSpeed * dt;
@@ -373,6 +407,7 @@ export class Game {
         this.collectibles.splice(i, 1);
         this.score += ORB_SCORE;
         this.orbsCollected++;
+        this.audio.play('orb');
         this.renderer.burst(c.x, c.y, 'cyan', 16);
         this.renderer.shake(2, 0.12);
       }
@@ -432,6 +467,8 @@ export class Game {
     }
     saveGame(this.save);
 
+    this.audio.play('collision');
+    this.audio.play('gameover', 0.55);
     this.setState('gameover');
     this.ui.setBest(this.best);
     this.ui.setCredits(this.save.credits);
