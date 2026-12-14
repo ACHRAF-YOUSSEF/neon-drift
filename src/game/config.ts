@@ -50,6 +50,8 @@ export const SPAWN_CHECK_Y = 280;
 export const MAX_PARTICLES = 220;
 
 export const STORAGE_KEY = 'neon-drift-best-score';
+/** Versioned save (best, credits, owned vehicles, audio prefs). */
+export const SAVE_KEY = 'neon-drift-save-v2';
 
 export const rand = (min: number, max: number): number => min + Math.random() * (max - min);
 export const randInt = (n: number): number => Math.floor(Math.random() * n);

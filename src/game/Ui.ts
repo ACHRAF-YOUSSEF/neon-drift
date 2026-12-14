@@ -23,6 +23,7 @@ export class Ui {
 
   private readonly menu = must<HTMLElement>('#menu');
   private readonly menuBest = must<HTMLElement>('#menu-best');
+  private readonly menuCredits = must<HTMLElement>('#menu-credits');
   private readonly paused = must<HTMLElement>('#paused');
   private readonly gameover = must<HTMLElement>('#gameover');
 
@@ -30,6 +31,9 @@ export class Ui {
   private readonly goDistance = must<HTMLElement>('#go-distance');
   private readonly goBest = must<HTMLElement>('#go-best');
   private readonly goNewBest = must<HTMLElement>('#go-newbest');
+  private readonly goOrbs = must<HTMLElement>('#go-orbs');
+  private readonly goCredits = must<HTMLElement>('#go-credits');
+  private readonly goBalance = must<HTMLElement>('#go-balance');
 
   constructor(callbacks: UiCallbacks) {
     must<HTMLButtonElement>('#btn-start').addEventListener('click', callbacks.onStart);
@@ -65,10 +69,17 @@ export class Ui {
     this.hudBest.textContent = best.toLocaleString('en-US');
   }
 
+  setCredits(credits: number): void {
+    this.menuCredits.innerHTML = `Credits: <strong>${credits.toLocaleString('en-US')}</strong>`;
+  }
+
   showGameOver(stats: GameOverStats): void {
     this.goScore.textContent = stats.score.toLocaleString('en-US');
     this.goDistance.textContent = `${stats.distance.toLocaleString('en-US')} m`;
     this.goBest.textContent = stats.best.toLocaleString('en-US');
     this.goNewBest.hidden = !stats.isNewBest;
+    this.goOrbs.textContent = String(stats.orbs);
+    this.goCredits.textContent = `+${stats.creditsEarned.toLocaleString('en-US')}`;
+    this.goBalance.textContent = stats.creditsBalance.toLocaleString('en-US');
   }
 }

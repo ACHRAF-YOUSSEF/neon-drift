@@ -19,36 +19,18 @@ import {
   SPAWN_INTERVAL_PER_LEVEL,
   SPAWN_JITTER_MIN,
   SPAWN_JITTER_MAX,
-  STORAGE_KEY,
   rand,
   randInt,
 } from './config';
 import { Input, type Command } from './Input';
+import { runRewards } from './Economy';
 import { Obstacle } from './Obstacle';
 import { Player } from './Player';
 import { Renderer } from './Renderer';
+import { loadSave, saveGame, type SaveData } from './Save';
 import { Ui } from './Ui';
 import type { GameState } from './types';
-import { pickTraffic, STARTER_ID } from './Vehicles';
-
-function loadBest(): number {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const value = raw === null ? 0 : Math.floor(Number(raw));
-    return Number.isFinite(value) && value > 0 ? value : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveBest(value: number): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, String(value));
-  } catch {
-    // Storage unavailable (private mode, blocked cookies) — best score is
-    // kept in memory for the session only.
-  }
-}
+import { pickTraffic } from './Vehicles';
 
 /**
  * Orchestrates the game: state machine, simulation, spawning and the
@@ -70,11 +52,14 @@ export class Game {
   private level = 1;
   private worldSpeed = BASE_SPEED;
   private scroll = 0;
+  private orbsCollected = 0;
+  private runRewarded = false;
 
   private obstacleTimer = 0;
   private orbTimer = 0;
   private playerAlive = true;
 
+  private save: SaveData;
   private best = 0;
   private rafId = 0;
   private lastTs = -1;
@@ -90,9 +75,11 @@ export class Game {
     this.input = new Input(document.getElementById('touch-controls'));
     this.input.onCommand((cmd) => this.handleCommand(cmd));
 
-    this.player.configure(STARTER_ID);
-    this.best = loadBest();
+    this.save = loadSave();
+    this.best = this.save.best;
+    this.player.configure(this.save.selected);
     this.ui.setBest(this.best);
+    this.ui.setCredits(this.save.credits);
     this.ui.setState('menu');
 
     this.rafId = requestAnimationFrame(this.loop);
@@ -104,6 +91,23 @@ export class Game {
     this.renderer.setViewport(width, height);
   }
 
+  get credits(): number {
+    return this.save.credits;
+  }
+
+  get ownedVehicles(): readonly string[] {
+    return this.save.owned;
+  }
+
+  get selectedVehicle(): string {
+    return this.save.selected;
+  }
+
+  /** Debug/testing access to the save blob. */
+  get saveData(): SaveData {
+    return this.save;
+  }
+
   start(): void {
     this.score = 0;
     this.distance = 0;
@@ -111,6 +115,8 @@ export class Game {
     this.worldSpeed = BASE_SPEED;
     this.obstacles.length = 0;
     this.collectibles.length = 0;
+    this.orbsCollected = 0;
+    this.runRewarded = false;
     this.player.reset();
     this.playerAlive = true;
     this.obstacleTimer = 0.9;
@@ -259,6 +265,7 @@ export class Game {
       if (circleRectOverlap(c.x, c.y, c.radius + 6, playerBox)) {
         this.collectibles.splice(i, 1);
         this.score += ORB_SCORE;
+        this.orbsCollected++;
         this.renderer.burst(c.x, c.y, 'cyan', 16);
         this.renderer.shake(2, 0.12);
       }
@@ -307,16 +314,28 @@ export class Game {
     const isNewBest = finalScore > this.best;
     if (isNewBest) {
       this.best = finalScore;
-      saveBest(finalScore);
+      this.save.best = finalScore;
     }
+
+    // Grant run credits exactly once per completed run.
+    const rewards = runRewards(finalScore, this.distance, this.orbsCollected);
+    if (!this.runRewarded) {
+      this.runRewarded = true;
+      this.save.credits = Math.max(0, this.save.credits + rewards.credits);
+    }
+    saveGame(this.save);
 
     this.setState('gameover');
     this.ui.setBest(this.best);
+    this.ui.setCredits(this.save.credits);
     this.ui.showGameOver({
-      score: finalScore,
-      distance: Math.floor(this.distance),
+      score: rewards.score,
+      distance: rewards.distance,
       best: this.best,
       isNewBest,
+      orbs: rewards.orbs,
+      creditsEarned: rewards.credits,
+      creditsBalance: this.save.credits,
     });
   }
 

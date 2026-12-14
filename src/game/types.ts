@@ -12,6 +12,9 @@ export interface GameOverStats {
   distance: number;
   best: number;
   isNewBest: boolean;
+  orbs: number;
+  creditsEarned: number;
+  creditsBalance: number;
 }
 
 export interface HudData {

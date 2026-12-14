@@ -221,6 +221,12 @@ kbd {
 .best-line { margin: 0; color: var(--text-dim); font-size: 14px; letter-spacing: 0.06em; }
 .best-line strong { color: var(--purple); text-shadow: 0 0 10px rgba(180, 77, 255, 0.7); }
 
+.credits-line { margin: 0; color: var(--text-dim); font-size: 14px; letter-spacing: 0.06em; }
+.credits-line strong { color: #ffd166; text-shadow: 0 0 10px rgba(255, 209, 102, 0.7); }
+
+.credits-breakdown dt { color: rgba(255, 209, 102, 0.6); }
+.credits-breakdown dd { color: #ffd166; text-shadow: 0 0 10px rgba(255, 209, 102, 0.55); }
+
 .newbest {
   margin: 0;
   font-size: 17px;
