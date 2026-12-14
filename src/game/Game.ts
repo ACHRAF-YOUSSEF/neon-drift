@@ -2,15 +2,12 @@ import { Collectible } from './Collectible';
 import { circleRectOverlap, rectsOverlap } from './Collision';
 import {
   BASE_SPEED,
-  BOOST_MULT,
-  BRAKE_MULT,
   LANE_COUNT,
   LOGICAL_HEIGHT,
   MAX_SPEED,
   METERS_PER_LEVEL,
   METERS_PER_PX,
   MIN_SPAWN_INTERVAL,
-  OBSTACLE_COLORS,
   ORB_INTERVAL_MIN,
   ORB_INTERVAL_MAX,
   ORB_SCORE,
@@ -27,11 +24,12 @@ import {
   randInt,
 } from './config';
 import { Input, type Command } from './Input';
-import { Obstacle, pickVehicleKind } from './Obstacle';
+import { Obstacle } from './Obstacle';
 import { Player } from './Player';
 import { Renderer } from './Renderer';
 import { Ui } from './Ui';
 import type { GameState } from './types';
+import { pickTraffic, STARTER_ID } from './Vehicles';
 
 function loadBest(): number {
   try {
@@ -92,6 +90,7 @@ export class Game {
     this.input = new Input(document.getElementById('touch-controls'));
     this.input.onCommand((cmd) => this.handleCommand(cmd));
 
+    this.player.configure(STARTER_ID);
     this.best = loadBest();
     this.ui.setBest(this.best);
     this.ui.setState('menu');
@@ -195,11 +194,12 @@ export class Game {
   };
 
   private update(dt: number): void {
-    // World speed: difficulty baseline plus player throttle.
+    // World speed: difficulty baseline plus player throttle, scaled by the
+    // selected vehicle's top-speed and braking stats.
     const base = Math.min(MAX_SPEED, BASE_SPEED + (this.level - 1) * SPEED_PER_LEVEL);
     let target = base;
-    if (this.input.isDown('up')) target = base * BOOST_MULT;
-    else if (this.input.isDown('down')) target = base * BRAKE_MULT;
+    if (this.input.isDown('up')) target = base * this.player.boostMultiplier;
+    else if (this.input.isDown('down')) target = base * this.player.brakeMultiplier;
     this.worldSpeed += (target - this.worldSpeed) * Math.min(1, dt * SPEED_SMOOTHING);
 
     this.player.update(dt, this.input.isDown('left'), this.input.isDown('right'));
@@ -281,8 +281,7 @@ export class Game {
     if (freeLanes.length <= 1) return; // keep the last escape lane open
 
     const lane = freeLanes[randInt(freeLanes.length)];
-    const color = OBSTACLE_COLORS[randInt(OBSTACLE_COLORS.length)];
-    this.obstacles.push(new Obstacle(lane, pickVehicleKind(), color, rand(-30, 10)));
+    this.obstacles.push(new Obstacle(lane, pickTraffic(), rand(-30, 10)));
   }
 
   private spawnOrb(): void {
@@ -329,7 +328,7 @@ export class Game {
     for (const c of this.collectibles) r.drawOrb(c);
     for (const o of this.obstacles) r.drawObstacle(o);
     if (this.state !== 'menu' && this.playerAlive) {
-      r.drawPlayer(this.player, this.input.isDown('up'), this.worldSpeed);
+      r.drawPlayer(this.player, this.input.isDown('up'), this.input.isDown('down'));
     }
     r.drawParticles();
   }

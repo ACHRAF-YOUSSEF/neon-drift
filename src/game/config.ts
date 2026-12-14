@@ -43,7 +43,6 @@ export const ORB_SCORE = 250;
 export const SCORE_PER_PX = 0.5;
 
 // Obstacles
-export const OBSTACLE_COLORS = ['#ff2d78', '#b44dff', '#ff9f1c', '#2d7bff', '#00e5a0'];
 /** Obstacles above this line count towards the "is the road blocked" check. */
 export const SPAWN_CHECK_Y = 280;
 

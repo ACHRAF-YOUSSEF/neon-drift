@@ -1,4 +1,6 @@
 import {
+  BOOST_MULT,
+  BRAKE_MULT,
   clamp,
   LOGICAL_WIDTH,
   PLAYER_ACCEL,
@@ -10,19 +12,35 @@ import {
   ROAD_MARGIN,
 } from './config';
 import type { Rect } from './types';
+import { getVehicle, STARTER_ID, type Vehicle, type VehicleVisual } from './Vehicles';
 
-/** The player's vehicle. `x` is the centre, `y` is the top edge. */
+/**
+ * The player's vehicle. `x` is the centre, `y` is the top edge.
+ * The visual model and its stats come from the vehicle catalog; see
+ * configure() for how stats map onto the physics constants.
+ */
 export class Player {
   x = LOGICAL_WIDTH / 2;
   y = PLAYER_Y;
   vx = 0;
   /** Smooth steering lean, used for the rotate animation. */
   tilt = 0;
-  /** Subtle hover bob phase. */
+  /** Subtle idle bob phase. */
   private phase = 0;
 
-  readonly width = PLAYER_WIDTH;
-  readonly height = PLAYER_HEIGHT;
+  /** Current vehicle model (rendering). */
+  visual: VehicleVisual = getVehicle(STARTER_ID);
+  private vehicle: Vehicle = getVehicle(STARTER_ID);
+
+  width = PLAYER_WIDTH;
+  height = PLAYER_HEIGHT;
+
+  // Stat-scaled physics (baseline = starter car's stats).
+  private accel = PLAYER_ACCEL;
+  private maxVx = PLAYER_MAX_VX;
+  private friction = PLAYER_FRICTION;
+  private boostMult = BOOST_MULT;
+  private brakeMult = BRAKE_MULT;
 
   reset(): void {
     this.x = LOGICAL_WIDTH / 2;
@@ -31,16 +49,46 @@ export class Player {
     this.phase = 0;
   }
 
+  /** Swap to another catalog vehicle and rescale the physics to its stats. */
+  configure(id: string): void {
+    const v = getVehicle(id);
+    this.vehicle = v;
+    this.visual = v;
+    this.width = v.w;
+    this.height = v.h;
+
+    // Stats run 1..10; the starter (6/6/7/6) is the 1.0 baseline, so cheap
+    // cars stay fully competitive and pricey cars are a taste, not a must.
+    const s = v.stats;
+    this.accel = PLAYER_ACCEL * (1 + (s.acceleration - 6) * 0.04);
+    this.maxVx = PLAYER_MAX_VX * (1 + (s.handling - 7) * 0.03);
+    this.friction = PLAYER_FRICTION * (1 + (s.handling - 7) * 0.02);
+    this.boostMult = BOOST_MULT * (1 + (s.topSpeed - 6) * 0.03);
+    this.brakeMult = BRAKE_MULT * (1 - (s.braking - 6) * 0.03);
+  }
+
+  get currentId(): string {
+    return this.vehicle.id;
+  }
+
+  get boostMultiplier(): number {
+    return this.boostMult;
+  }
+
+  get brakeMultiplier(): number {
+    return this.brakeMult;
+  }
+
   update(dt: number, left: boolean, right: boolean): void {
     const dir = (right ? 1 : 0) - (left ? 1 : 0);
 
     if (dir !== 0) {
-      this.vx += dir * PLAYER_ACCEL * dt;
+      this.vx += dir * this.accel * dt;
     } else {
-      const drop = PLAYER_FRICTION * dt;
+      const drop = this.friction * dt;
       this.vx = Math.abs(this.vx) <= drop ? 0 : this.vx - Math.sign(this.vx) * drop;
     }
-    this.vx = clamp(this.vx, -PLAYER_MAX_VX, PLAYER_MAX_VX);
+    this.vx = clamp(this.vx, -this.maxVx, this.maxVx);
 
     this.x += this.vx * dt;
 
@@ -55,14 +103,14 @@ export class Player {
       this.vx = 0;
     }
 
-    const targetTilt = clamp(this.vx / PLAYER_MAX_VX, -1, 1) * 0.24;
+    const targetTilt = clamp(this.vx / this.maxVx, -1, 1) * 0.24;
     this.tilt += (targetTilt - this.tilt) * Math.min(1, dt * 12);
     this.phase += dt * 5;
   }
 
-  /** Small vertical hover oscillation. */
+  /** Small idle oscillation (engine idle / suspension). */
   get bob(): number {
-    return Math.sin(this.phase) * 1.6;
+    return Math.sin(this.phase) * 1.2;
   }
 
   /** Forgiving hitbox (slightly smaller than the sprite). */
