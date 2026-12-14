@@ -1,4 +1,6 @@
-/** Procedural audio smoke test over CDP. */
+/** Procedural audio smoke + lifecycle test over CDP: context creation,
+ *  engine uniqueness, hidden-tab silence, suspend/resume, bfcache/freeze
+ *  handling, dispose guarantees and server independence. */
 const CDP_PORT = Number(process.env.CDP_PORT ?? 9222);
 const GAME_URL = process.env.GAME_URL ?? 'http://localhost:3000/';
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -58,6 +60,39 @@ await sleep(900);
 await evalJs(`localStorage.clear()`);
 await s('Page.navigate', { url: GAME_URL });
 await sleep(900);
+
+// Instrument WebAudio before any gesture: count contexts, oscillator starts/
+// stops and context closes so lifecycle behaviour is observable from tests.
+await evalJs(`(() => {
+  window.__spy = { contexts: 0, oscCreated: 0, oscStarted: 0, oscStopped: 0, bufStarted: 0, closes: 0 };
+  const Orig = window.AudioContext;
+  const Wrapped = function (...args) {
+    const ctx = new Orig(...args);
+    window.__spy.contexts++;
+    return ctx;
+  };
+  Wrapped.prototype = Orig.prototype;
+  window.AudioContext = Wrapped;
+  const origCreateOsc = Orig.prototype.createOscillator;
+  Orig.prototype.createOscillator = function (...args) {
+    const osc = origCreateOsc.apply(this, args);
+    window.__spy.oscCreated++;
+    const start = osc.start.bind(osc);
+    const stop = osc.stop.bind(osc);
+    osc.start = (...a) => { window.__spy.oscStarted++; return start(...a); };
+    osc.stop = (...a) => { window.__spy.oscStopped++; return stop(...a); };
+    return osc;
+  };
+  const origCreateBuf = Orig.prototype.createBufferSource;
+  Orig.prototype.createBufferSource = function (...args) {
+    const src = origCreateBuf.apply(this, args);
+    const start = src.start.bind(src);
+    src.start = (...a) => { window.__spy.bufStarted++; return start(...a); };
+    return src;
+  };
+  const origClose = Orig.prototype.close;
+  Orig.prototype.close = function (...args) { window.__spy.closes++; return origClose.apply(this, args); };
+})()`);
 
 // No context before any gesture.
 check('no AudioContext before gesture', (await evalJs(`window.__neonDrift.audio.ctx`)) === null);
@@ -142,6 +177,119 @@ await sleep(150);
 await evalJs(`window.__neonDrift.resume()`);
 await sleep(500);
 check('engine returns after re-enable', (await evalJs(`window.__neonDrift.audio.engine !== null`)));
+
+// ---- lifecycle: hidden-tab silence, hard stops, dispose ----
+
+// Simulated background tab: hidden → pause + suspend + block playback.
+await evalJs(`(() => {
+  Object.defineProperty(document, 'hidden', { get: () => true, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+})()`);
+await sleep(300);
+check('hidden tab pauses the game', (await evalJs(`window.__neonDrift.state`)) === 'paused');
+check('hidden tab suspends the audio context', (await evalJs(`window.__neonDrift.audio.ctx.state`)) === 'suspended');
+check('hidden tab hard-stops the engine', (await evalJs(`window.__neonDrift.audio.engine === null && window.__neonDrift.audio.isSilenced === true`)) === true);
+check('no tracked sources left after hide', (await evalJs(`window.__neonDrift.audio.liveSourceCount`)) === 0);
+
+// Delayed one-shots are blocked while hidden — they can never fire in the background.
+await evalJs(`window.__neonDrift.audio.play('gameover', 0.55); window.__neonDrift.audio.play('orb');`);
+await sleep(150);
+check('delayed one-shots blocked while hidden', (await evalJs(`window.__neonDrift.audio.liveSourceCount`)) === 0);
+
+// Back to visible: no auto-resume of audio or engine without a gesture.
+await evalJs(`(() => {
+  Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+})()`);
+await sleep(300);
+check('no auto-resume without a gesture', (await evalJs(`window.__neonDrift.audio.ctx.state`)) === 'suspended');
+check('engine stays stopped without a gesture', (await evalJs(`window.__neonDrift.audio.engine === null`)));
+
+// A user gesture resumes the context; gameplay (and the drone) only return with the player.
+await evalJs(`document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))`);
+await sleep(350);
+check('gesture resumes the context', (await evalJs(`window.__neonDrift.audio.ctx.state`)) === 'running');
+check('game stays paused until the player acts', (await evalJs(`window.__neonDrift.state`)) === 'paused');
+
+// stopAll() hard-kills the engine rig and even one-shots queued for the future
+// (checked synchronously so the game loop cannot interleave a rebuild).
+await evalJs(`window.__neonDrift.resume()`);
+await sleep(700);
+check('engine rebuilt once gameplay returns', (await evalJs(`window.__neonDrift.audio.engine !== null && window.__neonDrift.audio.engine.stopped === false`)));
+const stoppedBefore = await evalJs(`window.__spy.oscStopped`);
+check('stopAll kills engine + queued one-shots', (await evalJs(`(() => {
+  const a = window.__neonDrift.audio;
+  a.play('orb', 0.55);
+  a.stopAll();
+  return a.engine === null && a.liveSourceCount === 0;
+})()`)) === true);
+check('stopAll stopped the oscillator sources', (await evalJs(`window.__spy.oscStopped`)) >= stoppedBefore + 2);
+check('repeated stopAll is idempotent', (await evalJs(`(() => { try { window.__neonDrift.audio.stopAll(); window.__neonDrift.audio.stopAll(); return true; } catch { return false; } })()`)) === true);
+
+// suspend()/resume() API: blocks and restores playback deterministically.
+await evalJs(`window.__neonDrift.audio.suspend()`);
+await sleep(250);
+check('suspend() suspends the context', (await evalJs(`window.__neonDrift.audio.ctx.state`)) === 'suspended');
+check('suspend() blocks new playback', (await evalJs(`window.__neonDrift.audio.isSilenced === true`)) === true);
+check('play/updateEngine are no-ops while suspended', (await evalJs(`(() => { const a = window.__neonDrift.audio; a.play('click'); a.updateEngine(1); return a.liveSourceCount === 0 && a.engine === null; })()`)) === true);
+await evalJs(`window.__neonDrift.audio.resume()`);
+await sleep(300);
+check('resume() restores the context', (await evalJs(`window.__neonDrift.audio.ctx.state`)) === 'running');
+check('resume() clears the silence flag', (await evalJs(`window.__neonDrift.audio.isSilenced === false`)) === true);
+
+// Engine uniqueness: rapid stop/rebuild cycles never duplicate the rig, and
+// the whole session uses exactly one AudioContext.
+await evalJs(`(() => {
+  const a = window.__neonDrift.audio;
+  for (let i = 0; i < 5; i++) { a.updateEngine(0.6); a.stopEngine(); }
+  a.updateEngine(0.6);
+  return true;
+})()`);
+await sleep(700);
+check('rapid engine cycles keep a single rig', (await evalJs(`window.__neonDrift.audio.liveSourceCount`)) <= 2);
+check('exactly one AudioContext for the session', (await evalJs(`window.__spy.contexts`)) === 1);
+
+// bfcache entry (pagehide persisted): silence now, but the page stays restorable.
+await evalJs(`window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))`);
+await sleep(250);
+check('bfcache pagehide silences audio', (await evalJs(`window.__neonDrift.audio.isSilenced === true`)) === true);
+check('bfcache pagehide keeps the context open', (await evalJs(`window.__neonDrift.audio.ctx !== null && window.__neonDrift.audio.ctx.state !== 'closed'`)) === true);
+check('bfcache pagehide leaves the page restorable', (await evalJs(`typeof window.__neonDrift === 'object' && window.__neonDrift !== null && window.__neonDrift.destroyed === false`)) === true);
+
+// Freeze API event: same silence guarantee (feature-detected handler).
+await evalJs(`window.__neonDrift.audio.resume()`);
+await sleep(200);
+await evalJs(`document.dispatchEvent(new Event('freeze'))`);
+await sleep(250);
+check('freeze event silences audio', (await evalJs(`window.__neonDrift.audio.isSilenced === true`)) === true);
+
+// Permanent teardown: dispose is idempotent, closes the context, and blocks
+// every path back to playback.
+const oscBeforeDispose = await evalJs(`window.__spy.oscStarted`);
+check('repeated destroy() is idempotent', (await evalJs(`(() => {
+  const g = window.__neonDrift;
+  try { g.destroy(); g.destroy(); return true; } catch { return false; }
+})()`)) === true);
+await sleep(300);
+check('dispose() closed the context', (await evalJs(`window.__spy.closes`)) >= 1);
+check('audio refs cleared after dispose', (await evalJs(`window.__neonDrift.audio.ctx === null && window.__neonDrift.audio.disposed === true`)) === true);
+check('no playback or re-init after dispose', (await evalJs(`(() => {
+  const a = window.__neonDrift.audio;
+  a.play('click');
+  a.playSound('gameover', 0.55);
+  a.updateEngine(1);
+  a.startEngine();
+  a.initialize();
+  a.resume();
+  return a.liveSourceCount === 0;
+})()`)) === true);
+await sleep(700);
+check('delayed callbacks cannot recreate playback', (await evalJs(`window.__spy.oscStarted`)) === oscBeforeDispose);
+check('still exactly one AudioContext after teardown', (await evalJs(`window.__spy.contexts`)) === 1);
+
+// Test B (automated proxy): closing the tab must not affect the Bun server.
+await send('Target.closeTarget', { targetId });
+check('server still serving after the tab closes', (await fetch(GAME_URL)).ok);
 
 check('no console/page errors', errors.length === 0, errors);
 console.log(`\n${pass} passed, ${fail} failed`);

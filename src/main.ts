@@ -42,8 +42,10 @@ function resize(): void {
 window.addEventListener('resize', resize);
 resize();
 
-// Pause when the tab goes to the background; the loop also clamps delta
-// time, so returning to the tab never fast-forwards the simulation.
+// Pause + silence when the tab goes to the background; the loop also clamps
+// delta time, so returning to the tab never fast-forwards the simulation.
+// Audio stays suspended until the next user gesture (the unlock listeners),
+// so nothing ever plays or auto-resumes while the tab is hidden.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) game.autoPause();
 });
@@ -51,4 +53,22 @@ document.addEventListener('visibilitychange', () => {
 // Long-press on mobile would open a context menu over the game.
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-window.addEventListener('pagehide', () => game.destroy());
+// --- audio/teardown lifecycle guarantees ---------------------------------
+// pagehide covers tab close, window close and browser quit, and also fires on
+// bfcache entry. On bfcache (persisted) we only guarantee silence so the page
+// can be restored intact; on a real leave we tear the game down completely.
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted) game.silence();
+  else game.destroy();
+});
+// Fallback for flows where pagehide may never run: at minimum guarantee
+// silence, so no engine drone or one-shot can outlive the page. (A hard
+// teardown here would break bfcache restores on browsers that fire
+// beforeunload for bfcache candidates, so pagehide stays the destroy trigger.)
+window.addEventListener('beforeunload', () => game.silence());
+// Freeze API (Chromium): the page is being frozen or discarded while JS can
+// still run. Feature-detected via the onfreeze handler property; best-effort
+// like the rest of the lifecycle.
+if ('onfreeze' in document) {
+  document.addEventListener('freeze', () => game.silence());
+}

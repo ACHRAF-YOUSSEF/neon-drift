@@ -1,11 +1,24 @@
 /**
- * Procedural Web Audio system: a speed-reactive engine drone plus one-shot
- * sound effects, all synthesised at runtime — no audio assets anywhere.
+ * Centralised procedural Web Audio system: a speed-reactive engine drone plus
+ * one-shot sound effects, all synthesised at runtime — no audio assets.
  *
- * The AudioContext is only created inside a user gesture (unlock()), which
- * keeps browsers' autoplay policies happy. If Web Audio is unavailable or
- * throws for any reason the system degrades to silent no-ops and never
- * interrupts gameplay.
+ * Lifecycle (one owner, one AudioContext, every source tracked):
+ *   initialize()  — create/resume the context; must run inside a user gesture.
+ *   play()/updateEngine() — fire one-shots and drive the engine drone.
+ *   stopEngine()  — graceful engine fade (pause, menu, game over, prefs off).
+ *   stopAll()     — force-stop every tracked source (engine + one-shots).
+ *   suspend()     — tab hidden / bfcache entry / freeze: stopAll(), suspend the
+ *                   context and block all new playback until resume().
+ *   resume()      — user gesture: un-block and resume the context. Continuous
+ *                   sound never restarts on its own — only updateEngine() from
+ *                   the game loop brings the drone back, with gameplay.
+ *   dispose()     — permanent teardown (page close): idempotent, disconnects
+ *                   everything and closes the context; nothing can play after.
+ *
+ * Every scheduled source node is registered in `sources` so teardown can
+ * hard-stop it even while it is queued for the future. The context is created
+ * at most once per system lifetime, and the whole system degrades to silent
+ * no-ops if Web Audio is unavailable or throws, never interrupting gameplay.
  */
 
 import type { AudioPrefs } from './Save';
@@ -27,6 +40,8 @@ interface EngineRig {
   sub: OscillatorNode;
   filter: BiquadFilterNode;
   gain: GainNode;
+  /** True once hardStopEngine() killed this rig; guards double teardown. */
+  stopped: boolean;
 }
 
 const DEFAULT_PREFS: AudioPrefs = { master: 0.7, sfx: true, engine: true, muted: false };
@@ -38,10 +53,30 @@ export class AudioSystem {
   private engine: EngineRig | null = null;
   private engineRatio = 0;
   private prefs: AudioPrefs = { ...DEFAULT_PREFS };
+  /** Every live source node (engine oscillators + one-shot voices). */
+  private readonly sources = new Set<AudioScheduledSourceNode>();
+  /** Set by suspend(): blocks new scheduling until resume()/initialize(). */
+  private silenced = false;
+  /** Set by dispose(): permanent — no context will ever be created again. */
   private dead = false;
 
+  /** True once dispose() ran; the system can never play again. */
+  get disposed(): boolean {
+    return this.dead;
+  }
+
+  /** True while background playback is blocked (tab hidden / frozen). */
+  get isSilenced(): boolean {
+    return this.silenced;
+  }
+
+  /** Live tracked source nodes — leak/duplication probe for tests. */
+  get liveSourceCount(): number {
+    return this.sources.size;
+  }
+
   /** Create/resume the context. Must be called from a user gesture. */
-  unlock(): void {
+  initialize(): void {
     if (this.dead) return;
     try {
       if (!this.ctx) {
@@ -58,10 +93,16 @@ export class AudioSystem {
         this.applyMaster();
         this.makeNoise();
       }
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      this.silenced = false;
+      if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => undefined);
     } catch {
       this.dead = true;
     }
+  }
+
+  /** Alias for initialize(), kept for the gesture-unlock call sites. */
+  unlock(): void {
+    this.initialize();
   }
 
   setPrefs(prefs: AudioPrefs): void {
@@ -77,14 +118,15 @@ export class AudioSystem {
    * speed; the drone pitch, filter and volume all follow it.
    */
   updateEngine(ratio: number): void {
-    if (this.dead || !this.ctx || !this.master) return;
+    if (this.dead || this.silenced || !this.ctx || !this.master) return;
     if (!this.prefs.engine || this.prefs.muted) {
       this.stopEngine();
       return;
     }
     this.engineRatio = Math.max(0, Math.min(1, ratio));
+    this.startEngine();
+    if (!this.engine) return;
     try {
-      if (!this.engine) this.engine = this.buildEngine();
       const t = this.ctx.currentTime;
       const { osc, sub, filter, gain } = this.engine;
       const freq = 52 + this.engineRatio * 248;
@@ -97,23 +139,38 @@ export class AudioSystem {
     }
   }
 
+  /** Ensure the engine drone exists. Idempotent: at most one rig, ever. */
+  startEngine(): void {
+    if (this.dead || this.silenced || !this.ctx || !this.master) return;
+    if (!this.prefs.engine || this.prefs.muted) return;
+    try {
+      if (!this.engine) this.engine = this.buildEngine();
+    } catch {
+      this.dead = true;
+    }
+  }
+
+  /** Graceful engine stop (game pause, menu, game over, engine prefs off). */
   stopEngine(): void {
-    if (!this.engine || !this.ctx) return;
-    const { osc, sub, gain } = this.engine;
+    const rig = this.engine;
+    if (!rig || !this.ctx) return;
+    this.engine = null;
     const t = this.ctx.currentTime;
     try {
-      gain.gain.setTargetAtTime(0.0001, t, 0.05);
-      osc.stop(t + 0.3);
-      sub.stop(t + 0.3);
+      rig.gain.gain.setTargetAtTime(0.0001, t, 0.05);
+      rig.osc.stop(t + 0.3);
+      rig.sub.stop(t + 0.3);
     } catch {
       /* already stopped */
     }
-    this.engine = null;
   }
 
   /** Fire a one-shot effect. `delay` schedules it a little later in seconds. */
   play(name: SfxName, delay = 0): void {
-    if (this.dead || !this.ctx || !this.master) return;
+    if (this.dead || this.silenced || !this.ctx || !this.master) return;
+    // Never queue into a suspended context: sounds scheduled while the tab is
+    // hidden would otherwise blast the moment it becomes visible again.
+    if (this.ctx.state !== 'running') return;
     if (this.prefs.muted || !this.prefs.sfx) return;
     try {
       const t0 = this.ctx.currentTime + Math.max(0, delay);
@@ -164,17 +221,113 @@ export class AudioSystem {
     }
   }
 
-  destroy(): void {
-    this.stopEngine();
+  /** Alias for play(), kept for the centralized-API naming. */
+  playSound(name: SfxName, delay = 0): void {
+    this.play(name, delay);
+  }
+
+  /**
+   * Force-stop every live source (engine rig + scheduled one-shots), even
+   * ones queued for the future. The context stays open; use suspend() or
+   * dispose() to also block new playback. Idempotent.
+   */
+  stopAll(): void {
+    this.hardStopEngine();
+    const t = this.ctx ? this.ctx.currentTime : 0;
+    for (const src of this.sources) {
+      // stop(now) also cancels sources whose start() is still in the future —
+      // per spec they never fire once stopped before their start time.
+      try {
+        src.stop(t);
+      } catch {
+        /* already stopped or context closed */
+      }
+      try {
+        (src as AudioNode).disconnect();
+      } catch {
+        /* best effort */
+      }
+    }
+    this.sources.clear();
+  }
+
+  /**
+   * Tab hidden, bfcache entry or page freeze: hard-stop everything, suspend
+   * the context and block new playback until resume(). Idempotent.
+   */
+  suspend(): void {
+    if (this.dead) return;
+    this.stopAll();
+    this.silenced = true;
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => undefined);
+    }
+  }
+
+  /**
+   * User gesture: un-block playback and resume the context. Does NOT restart
+   * the engine drone by itself — updateEngine() from the game loop does that,
+   * so continuous audio only returns together with gameplay. Idempotent.
+   */
+  resume(): void {
+    if (this.dead || !this.ctx) return;
+    this.silenced = false;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Permanent teardown for page close / navigation. Idempotent: repeated
+   * calls are safe, and after it nothing can be scheduled or played again.
+   */
+  dispose(): void {
+    if (this.dead) return;
+    this.dead = true;
+    this.silenced = true;
+    this.stopAll();
     const ctx = this.ctx;
     this.ctx = null;
     this.master = null;
-    this.engine = null;
-    this.dead = true;
-    if (ctx) void ctx.close().catch(() => undefined);
+    this.noise = null;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => undefined);
+    }
+  }
+
+  /** Alias for dispose(), kept for existing call sites. */
+  destroy(): void {
+    this.dispose();
   }
 
   // ------------------------------------------------------------------ internals
+
+  /** Immediately kill the engine rig: no ramp, no pending stop, disconnected. */
+  private hardStopEngine(): void {
+    const rig = this.engine;
+    this.engine = null;
+    if (!rig || rig.stopped) return;
+    rig.stopped = true;
+    const t = this.ctx ? this.ctx.currentTime : 0;
+    try {
+      rig.gain.gain.cancelScheduledValues(t);
+      rig.gain.gain.setValueAtTime(0, t);
+      rig.osc.stop(t);
+      rig.sub.stop(t);
+    } catch {
+      /* context closed or sources already stopped */
+    }
+    try {
+      rig.osc.disconnect();
+      rig.sub.disconnect();
+      rig.filter.disconnect();
+      rig.gain.disconnect();
+    } catch {
+      /* best effort */
+    }
+    this.sources.delete(rig.osc);
+    this.sources.delete(rig.sub);
+  }
 
   private applyMaster(): void {
     if (!this.master || !this.ctx) return;
@@ -206,9 +359,17 @@ export class AudioSystem {
     sub.connect(filter);
     filter.connect(gain);
     gain.connect(this.master!);
+    osc.onended = () => {
+      this.sources.delete(osc);
+    };
+    sub.onended = () => {
+      this.sources.delete(sub);
+    };
+    this.sources.add(osc);
+    this.sources.add(sub);
     osc.start();
     sub.start();
-    return { osc, sub, filter, gain };
+    return { osc, sub, filter, gain, stopped: false };
   }
 
   private applyEngineLevels(t: number): void {
@@ -241,6 +402,15 @@ export class AudioSystem {
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(gain);
     gain.connect(this.master!);
+    osc.onended = () => {
+      this.sources.delete(osc);
+      try {
+        gain.disconnect();
+      } catch {
+        /* best effort */
+      }
+    };
+    this.sources.add(osc);
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
   }
@@ -268,6 +438,17 @@ export class AudioSystem {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.master!);
+    src.onended = () => {
+      this.sources.delete(src);
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        /* best effort */
+      }
+    };
+    this.sources.add(src);
     src.start(t0);
     src.stop(t0 + dur + 0.05);
   }

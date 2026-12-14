@@ -157,6 +157,7 @@ export class Game {
   }
 
   start(): void {
+    if (this.destroyed) return;
     this.score = 0;
     this.distance = 0;
     this.level = 1;
@@ -188,17 +189,29 @@ export class Game {
     }
   }
 
-  /** Called when the tab is hidden; avoids a huge delta on return. */
+  /**
+   * Called when the tab is hidden: pause the sim (avoids a huge delta on
+   * return) and guarantee audio silence — the context is suspended and new
+   * playback is blocked. Audio only returns on the next user gesture, via the
+   * unlock listeners; nothing resumes in the background.
+   */
   autoPause(): void {
     this.pause();
+    this.audio.suspend();
+  }
+
+  /** Bfcache entry / page freeze: same silence guarantee, page stays restorable. */
+  silence(): void {
+    this.autoPause();
   }
 
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('pointerdown', this.unlockPointer);
     window.removeEventListener('keydown', this.unlockKey);
-    this.audio.destroy();
+    this.audio.dispose();
     this.garage.close();
     this.input.destroy();
   }
