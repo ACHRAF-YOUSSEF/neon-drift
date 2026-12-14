@@ -1,0 +1,15 @@
+{
+  "name": "neon-drift",
+  "version": "1.0.0",
+  "description": "Neon Drift — a neon arcade racing game for the browser, built with Bun and TypeScript.",
+  "type": "module",
+  "scripts": {
+    "dev": "NODE_ENV=development bun --watch src/server.ts",
+    "start": "NODE_ENV=production bun src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.7.3"
+  }
+}

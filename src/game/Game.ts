@@ -1,0 +1,336 @@
+import { Collectible } from './Collectible';
+import { circleRectOverlap, rectsOverlap } from './Collision';
+import {
+  BASE_SPEED,
+  BOOST_MULT,
+  BRAKE_MULT,
+  LANE_COUNT,
+  LOGICAL_HEIGHT,
+  MAX_SPEED,
+  METERS_PER_LEVEL,
+  METERS_PER_PX,
+  MIN_SPAWN_INTERVAL,
+  OBSTACLE_COLORS,
+  ORB_INTERVAL_MIN,
+  ORB_INTERVAL_MAX,
+  ORB_SCORE,
+  SCORE_PER_PX,
+  SPEED_PER_LEVEL,
+  SPEED_SMOOTHING,
+  SPAWN_CHECK_Y,
+  SPAWN_INTERVAL,
+  SPAWN_INTERVAL_PER_LEVEL,
+  SPAWN_JITTER_MIN,
+  SPAWN_JITTER_MAX,
+  STORAGE_KEY,
+  rand,
+  randInt,
+} from './config';
+import { Input, type Command } from './Input';
+import { Obstacle, pickVehicleKind } from './Obstacle';
+import { Player } from './Player';
+import { Renderer } from './Renderer';
+import { Ui } from './Ui';
+import type { GameState } from './types';
+
+function loadBest(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const value = raw === null ? 0 : Math.floor(Number(raw));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveBest(value: number): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, String(value));
+  } catch {
+    // Storage unavailable (private mode, blocked cookies) — best score is
+    // kept in memory for the session only.
+  }
+}
+
+/**
+ * Orchestrates the game: state machine, simulation, spawning and the
+ * requestAnimationFrame loop. Rendering is delegated to Renderer, DOM to Ui.
+ */
+export class Game {
+  state: GameState = 'menu';
+
+  private readonly ui: Ui;
+  private readonly renderer: Renderer;
+  private readonly input: Input;
+  private readonly player = new Player();
+
+  private readonly obstacles: Obstacle[] = [];
+  private readonly collectibles: Collectible[] = [];
+
+  private score = 0;
+  private distance = 0;
+  private level = 1;
+  private worldSpeed = BASE_SPEED;
+  private scroll = 0;
+
+  private obstacleTimer = 0;
+  private orbTimer = 0;
+  private playerAlive = true;
+
+  private best = 0;
+  private rafId = 0;
+  private lastTs = -1;
+  private destroyed = false;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.ui = new Ui({
+      onStart: () => this.start(),
+      onRestart: () => this.start(),
+      onResume: () => this.resume(),
+    });
+    this.renderer = new Renderer(canvas);
+    this.input = new Input(document.getElementById('touch-controls'));
+    this.input.onCommand((cmd) => this.handleCommand(cmd));
+
+    this.best = loadBest();
+    this.ui.setBest(this.best);
+    this.ui.setState('menu');
+
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  // ---------------------------------------------------------------- public API
+
+  setViewport(width: number, height: number): void {
+    this.renderer.setViewport(width, height);
+  }
+
+  start(): void {
+    this.score = 0;
+    this.distance = 0;
+    this.level = 1;
+    this.worldSpeed = BASE_SPEED;
+    this.obstacles.length = 0;
+    this.collectibles.length = 0;
+    this.player.reset();
+    this.playerAlive = true;
+    this.obstacleTimer = 0.9;
+    this.orbTimer = 2.0;
+    this.renderer.clearParticles();
+    this.setState('playing');
+  }
+
+  pause(): void {
+    if (this.state === 'playing') this.setState('paused');
+  }
+
+  resume(): void {
+    if (this.state === 'paused') this.setState('playing');
+  }
+
+  /** Called when the tab is hidden; avoids a huge delta on return. */
+  autoPause(): void {
+    this.pause();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    this.input.destroy();
+  }
+
+  // ---------------------------------------------------------------- internals
+
+  private setState(state: GameState): void {
+    this.state = state;
+    this.ui.setState(state);
+  }
+
+  private handleCommand(cmd: Command): void {
+    switch (cmd) {
+      case 'confirm':
+        if (this.state === 'menu' || this.state === 'gameover') this.start();
+        else if (this.state === 'playing') this.pause();
+        else this.resume();
+        break;
+      case 'pause':
+        if (this.state === 'playing') this.pause();
+        else if (this.state === 'paused') this.resume();
+        break;
+      case 'restart':
+        if (this.state !== 'menu') this.start();
+        break;
+    }
+  }
+
+  private loop = (ts: number): void => {
+    if (this.destroyed) return;
+
+    // Clamp delta so a background tab or a long GC pause never teleports
+    // entities across the screen.
+    const dt = this.lastTs < 0 ? 0 : Math.min((ts - this.lastTs) / 1000, 0.05);
+    this.lastTs = ts;
+
+    if (this.state === 'playing') {
+      this.update(dt);
+    } else if (this.state === 'menu') {
+      // Ambient road scroll behind the menu.
+      this.scroll += BASE_SPEED * 0.55 * dt;
+    }
+
+    if (this.state !== 'paused') this.renderer.updateParticles(dt);
+    this.render(dt);
+
+    if (this.state !== 'menu') {
+      this.ui.updateHud({
+        score: Math.floor(this.score),
+        distance: Math.floor(this.distance),
+        speedKmh: Math.round(this.worldSpeed * METERS_PER_PX * 3.6),
+        best: this.best,
+        level: this.level,
+      });
+    }
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private update(dt: number): void {
+    // World speed: difficulty baseline plus player throttle.
+    const base = Math.min(MAX_SPEED, BASE_SPEED + (this.level - 1) * SPEED_PER_LEVEL);
+    let target = base;
+    if (this.input.isDown('up')) target = base * BOOST_MULT;
+    else if (this.input.isDown('down')) target = base * BRAKE_MULT;
+    this.worldSpeed += (target - this.worldSpeed) * Math.min(1, dt * SPEED_SMOOTHING);
+
+    this.player.update(dt, this.input.isDown('left'), this.input.isDown('right'));
+    this.scroll += this.worldSpeed * dt;
+
+    this.distance += this.worldSpeed * dt * METERS_PER_PX;
+    this.level = 1 + Math.floor(this.distance / METERS_PER_LEVEL);
+    this.score += this.worldSpeed * dt * SCORE_PER_PX;
+
+    // Spawning.
+    this.obstacleTimer -= dt;
+    if (this.obstacleTimer <= 0) {
+      this.spawnObstacle();
+      const interval = Math.max(
+        MIN_SPAWN_INTERVAL,
+        SPAWN_INTERVAL - (this.level - 1) * SPAWN_INTERVAL_PER_LEVEL,
+      );
+      this.obstacleTimer = interval * rand(SPAWN_JITTER_MIN, SPAWN_JITTER_MAX);
+    }
+    this.orbTimer -= dt;
+    if (this.orbTimer <= 0) {
+      this.spawnOrb();
+      this.orbTimer = rand(ORB_INTERVAL_MIN, ORB_INTERVAL_MAX);
+    }
+
+    this.renderer.emitTrail(
+      dt,
+      this.player.x,
+      this.player.y + this.player.height - 4,
+      this.input.isDown('up'),
+      this.worldSpeed,
+    );
+
+    // Obstacles: move, cull, collide.
+    const playerBox = this.player.hitbox();
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      const o = this.obstacles[i];
+      o.update(dt, this.worldSpeed);
+      if (o.y > LOGICAL_HEIGHT + 60) {
+        this.obstacles.splice(i, 1);
+        continue;
+      }
+      if (rectsOverlap(playerBox, o.hitbox())) {
+        this.gameOver();
+        return;
+      }
+    }
+
+    // Collectibles: move, cull, collect.
+    for (let i = this.collectibles.length - 1; i >= 0; i--) {
+      const c = this.collectibles[i];
+      c.update(dt, this.worldSpeed);
+      if (c.y > LOGICAL_HEIGHT + 40) {
+        this.collectibles.splice(i, 1);
+        continue;
+      }
+      if (circleRectOverlap(c.x, c.y, c.radius + 6, playerBox)) {
+        this.collectibles.splice(i, 1);
+        this.score += ORB_SCORE;
+        this.renderer.burst(c.x, c.y, 'cyan', 16);
+        this.renderer.shake(2, 0.12);
+      }
+    }
+  }
+
+  /**
+   * Spawns one obstacle while guaranteeing the road never fully blocks:
+   * at least one lane must stay open in the spawn zone.
+   */
+  private spawnObstacle(): void {
+    const occupied = new Set<number>();
+    for (const o of this.obstacles) {
+      if (o.y < SPAWN_CHECK_Y) occupied.add(o.lane);
+    }
+    const freeLanes: number[] = [];
+    for (let lane = 0; lane < LANE_COUNT; lane++) {
+      if (!occupied.has(lane)) freeLanes.push(lane);
+    }
+    if (freeLanes.length <= 1) return; // keep the last escape lane open
+
+    const lane = freeLanes[randInt(freeLanes.length)];
+    const color = OBSTACLE_COLORS[randInt(OBSTACLE_COLORS.length)];
+    this.obstacles.push(new Obstacle(lane, pickVehicleKind(), color, rand(-30, 10)));
+  }
+
+  private spawnOrb(): void {
+    const blocked = new Set<number>();
+    for (const o of this.obstacles) if (o.y < 340) blocked.add(o.lane);
+    for (const c of this.collectibles) if (c.y < 340) blocked.add(c.lane);
+
+    const freeLanes: number[] = [];
+    for (let lane = 0; lane < LANE_COUNT; lane++) {
+      if (!blocked.has(lane)) freeLanes.push(lane);
+    }
+    if (freeLanes.length === 0) return;
+
+    this.collectibles.push(new Collectible(freeLanes[randInt(freeLanes.length)], rand(-20, 0)));
+  }
+
+  private gameOver(): void {
+    this.playerAlive = false;
+    this.renderer.explode(this.player.x, this.player.y + this.player.height / 2);
+    this.renderer.shake(9, 0.45);
+
+    const finalScore = Math.floor(this.score);
+    const isNewBest = finalScore > this.best;
+    if (isNewBest) {
+      this.best = finalScore;
+      saveBest(finalScore);
+    }
+
+    this.setState('gameover');
+    this.ui.setBest(this.best);
+    this.ui.showGameOver({
+      score: finalScore,
+      distance: Math.floor(this.distance),
+      best: this.best,
+      isNewBest,
+    });
+  }
+
+  private render(dt: number): void {
+    const r = this.renderer;
+    r.beginFrame(dt);
+    r.drawBackground();
+    r.drawRoad(this.scroll);
+    for (const c of this.collectibles) r.drawOrb(c);
+    for (const o of this.obstacles) r.drawObstacle(o);
+    if (this.state !== 'menu' && this.playerAlive) {
+      r.drawPlayer(this.player, this.input.isDown('up'), this.worldSpeed);
+    }
+    r.drawParticles();
+  }
+}
