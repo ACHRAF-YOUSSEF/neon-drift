@@ -160,7 +160,22 @@ await sleep(2200);
 const scoreText = await evalJs(`document.querySelector('#hud-score').textContent`);
 check('score accrues during play', scoreText !== '0' && scoreText !== null, `score=${scoreText}`);
 
+// Long key-holds below can be interrupted by a random traffic collision
+// (the sim keeps running while the harness waits). These helpers restart a
+// dead run and clear imminent traffic so each control check is deterministic.
+const ensurePlaying = async (): Promise<void> => {
+  if ((await evalJs(`window.__neonDrift.state`)) !== 'playing') {
+    await evalJs(`window.__neonDrift.start()`);
+    await sleep(300);
+  }
+};
+const clearTraffic = async (): Promise<void> => {
+  await evalJs(`window.__neonDrift.obstacles.length = 0`);
+};
+
 // 4. Steering moves the player
+await ensurePlaying();
+await clearTraffic();
 const xBefore = await evalJs(`window.__neonDrift.player.x`);
 await key('keyDown', 'ArrowRight', 'ArrowRight', 39);
 await sleep(450);
@@ -169,34 +184,60 @@ const xAfter = await evalJs(`window.__neonDrift.player.x`);
 check('ArrowRight steers right', xAfter > xBefore + 20, `${xBefore.toFixed(1)} -> ${xAfter.toFixed(1)}`);
 
 // 5. A key stays clamped inside the road
+await ensurePlaying();
+await clearTraffic();
 await key('keyDown', 'KeyA', 'KeyA', 65);
 await sleep(1500);
 await key('keyUp', 'KeyA', 'KeyA', 65);
 const minX = await evalJs(`window.__neonDrift.player.x`);
 check('player clamped to road (left)', minX >= 60, `x=${minX.toFixed(1)}`);
 
-// 6. Boost raises world speed
-const speedBefore = await evalJs(`window.__neonDrift.worldSpeed`);
-await key('keyDown', 'ArrowUp', 'ArrowUp', 38);
-await sleep(900);
-const speedBoosted = await evalJs(`window.__neonDrift.worldSpeed`);
-await key('keyUp', 'ArrowUp', 'ArrowUp', 38);
+// 6. Boost raises world speed (retry: a crash mid-hold would freeze speed)
+let speedBefore = 0;
+let speedBoosted = 0;
+for (let attempt = 0; attempt < 3; attempt++) {
+  await ensurePlaying();
+  await clearTraffic();
+  await evalJs(`window.__neonDrift.player.x = 240`);
+  speedBefore = await evalJs(`window.__neonDrift.worldSpeed`);
+  await key('keyDown', 'ArrowUp', 'ArrowUp', 38);
+  await sleep(900);
+  speedBoosted = await evalJs(`window.__neonDrift.worldSpeed`);
+  await key('keyUp', 'ArrowUp', 'ArrowUp', 38);
+  if (speedBoosted > speedBefore + 20) break;
+}
 check('boost increases speed', speedBoosted > speedBefore + 20, `${speedBefore.toFixed(0)} -> ${speedBoosted.toFixed(0)}`);
 await shot('02-playing');
 
-// 7. Pause / resume
-await SPACE();
-await sleep(250);
+// 7. Pause / resume (retry: a crash right before Space would eat the keypress)
+for (let attempt = 0; attempt < 3; attempt++) {
+  await ensurePlaying();
+  await clearTraffic();
+  await SPACE();
+  await sleep(250);
+  if ((await evalJs(`window.__neonDrift.state`)) === 'paused') break;
+}
 check('Space pauses', await evalJs(`window.__neonDrift.state`) === 'paused'
   && await evalJs(`document.querySelector('#paused').classList.contains('visible')`));
 await shot('03-paused');
-await SPACE();
-await sleep(250);
+for (let attempt = 0; attempt < 3; attempt++) {
+  if ((await evalJs(`window.__neonDrift.state`)) === 'paused') {
+    await SPACE();
+    await sleep(250);
+  }
+  if ((await evalJs(`window.__neonDrift.state`)) === 'playing') break;
+}
 check('Space resumes', await evalJs(`window.__neonDrift.state`) === 'playing');
 
 // 8. Collectible pickup scoring
+// The wait below can end in a random crash; restart so the progression
+// checks that follow always see a live run.
 let orbReady = false;
 for (let i = 0; i < 40 && !orbReady; i++) {
+  if ((await evalJs(`window.__neonDrift.state`)) !== 'playing') {
+    await evalJs(`window.__neonDrift.start()`);
+    await sleep(250);
+  }
   orbReady = await evalJs(`window.__neonDrift.collectibles.length > 0`);
   if (!orbReady) await sleep(250);
 }
@@ -214,14 +255,24 @@ if (orbReady) {
 }
 
 // 9. Difficulty progression
+if ((await evalJs(`window.__neonDrift.state`)) !== 'playing') {
+  await evalJs(`window.__neonDrift.start()`);
+  await sleep(300);
+}
 await evalJs(`window.__neonDrift.distance = 1200`);
 await sleep(150);
 check('level rises with distance', await evalJs(`document.querySelector('#hud-level').textContent`) === '3');
 
 // 10. Collision -> game over (force one by driving into an obstacle)
-await evalJs(`(() => { const g = window.__neonDrift;
-  if (g.obstacles.length === 0) return 'no-obstacle';
-  const o = g.obstacles[0]; o.x = g.player.x; o.y = g.player.y - 10; return 'placed'; })()`);
+await ensurePlaying();
+let placed = 'waiting';
+for (let i = 0; i < 16; i++) {
+  placed = await evalJs(`(() => { const g = window.__neonDrift;
+    if (g.obstacles.length === 0) return 'waiting';
+    const o = g.obstacles[0]; o.x = g.player.x; o.y = g.player.y - 10; return 'placed'; })()`);
+  if (placed === 'placed') break;
+  await sleep(250);
+}
 await sleep(400);
 const overState = await evalJs(`window.__neonDrift.state`);
 check('collision triggers game over', overState === 'gameover', `state=${overState}`);
