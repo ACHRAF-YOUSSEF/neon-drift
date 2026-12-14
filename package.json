@@ -6,7 +6,11 @@
   "scripts": {
     "dev": "NODE_ENV=development bun --watch src/server.ts",
     "start": "NODE_ENV=production bun src/server.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:core": "bun tests/verify-core.ts",
+    "test:garage": "bun tests/verify-garage.ts",
+    "test:audio": "bun tests/verify-audio.ts",
+    "test:shots": "bun tests/capture-screenshots.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
